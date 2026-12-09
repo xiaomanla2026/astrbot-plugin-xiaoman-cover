@@ -4,7 +4,8 @@
 
 ## 前提
 
-1. 本机装好 **小满的歌** 桌面软件（Windows，自带 Node，约 29MB 安装包）并打开；
+1. 本机装好 **小满的歌** 桌面软件（Windows，自带 Node，约 29MB 安装包）并打开：
+   下载地址 <https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest>；
 2. 软件里点过「一键准备」，学歌环境就绪（首次约 12.9GB 模型）；
 3. AstrBot 的 QQ 适配器能发语音/文件（OneBot v11 即可）。
 

@@ -178,7 +178,7 @@ class XiaomanSing(Star):
             yield event.plain_result("这个群不在点歌白名单里。")
             return
         if not await self._online():
-            yield event.plain_result("小满的歌软件没开着。先打开它（桌面上的「小满的歌」），点一次「一键准备」。")
+            yield event.plain_result("小满的歌软件没开着。先打开它（桌面上的「小满的歌」），点一次「一键准备」。没装的话到这里下载：https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest")
             return
         key = (query or "").strip()
         if not key:
@@ -203,7 +203,7 @@ class XiaomanSing(Star):
             yield event.plain_result("下载成品失败。")
             return
         dur = float(hit.get("durationSec") or 0)
-        if self.send_voice and dur and dur <= 58:
+        if self.send_voice and dur and dur <= 600:
             await self._push(event, Record(file=path))
         else:
             await self._push(event, File(name=f"{hit.get('title') or hit['id']}.mp3", file=path))
@@ -214,7 +214,7 @@ class XiaomanSing(Star):
         try:
             d = await self._get("studio", timeout=5)
         except Exception:
-            yield event.plain_result("小满的歌软件没开着。先打开它（桌面「小满的歌」）。")
+            yield event.plain_result("小满的歌软件没开着。先打开它（桌面「小满的歌」）。没装的话到这里下载：https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest")
             return
         if not d.get("ok"):
             yield event.plain_result(f"软件回了个错误：{d.get('error') or '未知'}")
@@ -284,7 +284,7 @@ class XiaomanSing(Star):
         try:
             st = await self._get("studio", timeout=5)
         except Exception:
-            yield event.plain_result("小满的歌软件没开着。先打开它（桌面「小满的歌」）。")
+            yield event.plain_result("小满的歌软件没开着。先打开它（桌面「小满的歌」）。没装的话到这里下载：https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest")
             return
         if not st.get("ok"):
             yield event.plain_result(f"软件回了个错误：{st.get('error') or '未知'}")
@@ -348,7 +348,7 @@ class XiaomanSing(Star):
         if not path:
             yield event.plain_result(f"《{title}》学好了，但下载成品失败。")
             return
-        if self.send_voice and (job or {}).get("durationSec") and float(job["durationSec"]) <= 58:
+        if self.send_voice and (job or {}).get("durationSec") and float(job["durationSec"]) <= 600:
             await self._push(event, Record(file=path))
         else:
             await self._push(event, File(name=f"{title}.mp3", file=path))
