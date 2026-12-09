@@ -1,0 +1,23 @@
+{
+  "server_url": {
+    "type": "string",
+    "default": "http://127.0.0.1:17890",
+    "description": "小满的歌软件地址（默认本机；软件没开就点不了歌）"
+  },
+  "send_mode": {
+    "type": "string",
+    "default": "voice",
+    "options": ["voice", "file"],
+    "description": "voice 发语音条（58 秒以上的歌自动转文件）；file 发原文件"
+  },
+  "private_whitelist": {
+    "type": "string",
+    "default": "",
+    "description": "允许私聊点歌的 QQ 号，逗号分隔；留空 = 谁私聊都不响应（防别人拿你的账号点歌）"
+  },
+  "group_whitelist": {
+    "type": "string",
+    "default": "",
+    "description": "允许点歌的群号，逗号分隔；留空 = 所有群都不响应（防机器人被拉进陌生群乱用）"
+  }
+}

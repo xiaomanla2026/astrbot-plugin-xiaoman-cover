@@ -1,0 +1,8 @@
+name: astrbot_plugin_xiaoman_sing
+display_name: 小满的歌
+desc: 小满的歌点歌（客户端）：配合「小满的歌」桌面软件用，群里发「唱 歌名」，软件学好后把成品发回来。
+version: 0.3.0
+author: 小满
+repo: https://github.com/xiaomanla2026/astrbot-plugin-xiaoman-sing
+astrbot_version: ">=4.0.0"
+category: media
