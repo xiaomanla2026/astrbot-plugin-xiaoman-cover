@@ -131,6 +131,19 @@ class XiaomanSing(Star):
                     with open(path, "wb") as f:
                         async for chunk in r.content.iter_chunked(256 * 1024):
                             f.write(chunk)
+            # 2026-12-13: 软件端歌库有 flac 无损成品，客户端要 mp3——服务端一般已转，这里兜底
+            if os.path.getsize(path) > 1024:
+                try:
+                    with open(path, 'rb') as f:
+                        magic = f.read(4)
+                    if magic == b'fLaC':
+                        mp3p = path + '.conv.mp3'
+                        proc = await asyncio.create_subprocess_exec('ffmpeg', '-v', 'error', '-y', '-i', path, '-b:a', '320k', '-f', 'mp3', mp3p)
+                        await proc.wait()
+                        if proc.returncode == 0 and os.path.getsize(mp3p) > 1024:
+                            os.replace(mp3p, path)
+                except Exception as e:
+                    logger.warning(f"[xiaoman_sing] flac 转 mp3 失败（继续按原样发）：{e}")
             return path if os.path.getsize(path) > 1024 else None
         except Exception as e:
             logger.warning(f"[xiaoman_sing] 下载成品失败：{e}")
