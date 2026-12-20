@@ -41,7 +41,7 @@ def _chain(*components):
     return MessageChain(list(components))
 
 
-@register(PLUGIN_NAME, "小满", "小满的歌点歌：调桌面软件学歌，成品发回群", "0.3.0")
+@register(PLUGIN_NAME, "小满", "小满的歌点歌：调桌面软件学歌，成品发回群", "0.4.4")
 class XiaomanSing(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -98,6 +98,32 @@ class XiaomanSing(Star):
             return False
         return uid in {x.strip() for x in raw.split(",") if x.strip()}
 
+    def _params_summary(self, st: dict) -> str:
+        """把 /studio 里软件当前生效的参数压缩成一行（与软件端同源，不在这里另存默认值）。"""
+        r = st.get("recipe") or {}
+        steps = (r.get("use") or {}).get("steps") or []
+        ids = [x.get("id") if isinstance(x, dict) else str(x) for x in steps]
+        voice = st.get("voice") or ""
+        vname = next((v.get("name") for v in (st.get("voices") or []) if v.get("id") == voice), None) or voice or "默认音色"
+
+        def fmt(n):
+            return str(round(float(n), 2)) if isinstance(n, (int, float)) else "—"
+
+        return (f"当前参数：{r.get('name') or '默认配方'}（{len(ids)} 步）· 音色 {vname}"
+                f" · 和声 {fmt(st.get('harmonyMix'))} / 伴奏 {fmt(st.get('accompanimentMix'))}"
+                f" · 音高 {str(st.get('pitchEngine') or '—').upper()} · 分离 {str(st.get('separatorEngine') or '—').upper()}"
+                f" · 听词 {str(st.get('lyricsEngine') or '—')}")
+
+    async def _song_duration(self, song_id: str) -> float:
+        try:
+            lb = await self._get("library", timeout=8)
+            for s in lb.get("songs") or []:
+                if str(s.get("id")) == str(song_id):
+                    return float(s.get("durationSec") or 0)
+        except Exception:
+            pass
+        return 0.0
+
     # ---------- HTTP ----------
     async def _get(self, path: str, query: str = "", timeout: float = 15):
         url = f"{self.server}{BASE}/{path}" + (f"?{query}" if query else "")
@@ -119,38 +145,49 @@ class XiaomanSing(Star):
             return False
 
     async def _download(self, song_id: str) -> str | None:
-        """从软件里把成品 mp3 下到本地临时文件（QQ 发文件要本地路径）。"""
+        """从软件里把成品下到本地临时文件（QQ 发文件要本地路径）。按真实格式取后缀：mp3 直接发，flac 有 ffmpeg 就转 mp3，没有就按 .flac 发。"""
         url = f"{self.server}{BASE}/audio?id={song_id}"
-        fd, path = tempfile.mkstemp(suffix=".mp3")
+        fd, raw = tempfile.mkstemp(suffix=".bin")
         os.close(fd)
         try:
             async with aiohttp.ClientSession() as s:
                 async with s.get(url, timeout=aiohttp.ClientTimeout(total=120)) as r:
                     if r.status != 200:
                         return None
-                    with open(path, "wb") as f:
+                    with open(raw, "wb") as f:
                         async for chunk in r.content.iter_chunked(256 * 1024):
                             f.write(chunk)
-            # 2026-12-13: 软件端歌库有 flac 无损成品，客户端要 mp3——服务端一般已转，这里兜底
-            if os.path.getsize(path) > 1024:
+            if os.path.getsize(raw) <= 1024:
+                return None
+            with open(raw, "rb") as f:
+                magic = f.read(4)
+            if magic == b"fLaC":
+                mp3p = raw + ".mp3"
+                made = False
                 try:
-                    with open(path, 'rb') as f:
-                        magic = f.read(4)
-                    if magic == b'fLaC':
-                        mp3p = path + '.conv.mp3'
-                        proc = await asyncio.create_subprocess_exec('ffmpeg', '-v', 'error', '-y', '-i', path, '-b:a', '320k', '-f', 'mp3', mp3p)
-                        await proc.wait()
-                        if proc.returncode == 0 and os.path.getsize(mp3p) > 1024:
-                            os.replace(mp3p, path)
+                    proc = await asyncio.create_subprocess_exec("ffmpeg", "-v", "error", "-y", "-i", raw, "-b:a", "320k", "-f", "mp3", mp3p)
+                    await proc.wait()
+                    if proc.returncode == 0 and os.path.exists(mp3p) and os.path.getsize(mp3p) > 1024:
+                        made = True
                 except Exception as e:
-                    logger.warning(f"[xiaoman_sing] flac 转 mp3 失败（继续按原样发）：{e}")
-            return path if os.path.getsize(path) > 1024 else None
+                    logger.warning(f"[xiaoman_sing] flac 转 mp3 失败（按 .flac 原样发）：{e}")
+                if made:
+                    try: os.unlink(raw)
+                    except Exception: pass
+                    return mp3p
+                try: os.unlink(mp3p)
+                except Exception: pass
+                flacp = raw + ".flac"
+                os.replace(raw, flacp)
+                return flacp
+            ext = ".wav" if magic == b"RIFF" else ".mp3"
+            out = raw + ext
+            os.replace(raw, out)
+            return out
         except Exception as e:
             logger.warning(f"[xiaoman_sing] 下载成品失败：{e}")
-            try:
-                os.unlink(path)
-            except Exception:
-                pass
+            try: os.unlink(raw)
+            except Exception: pass
             return None
 
     async def _push(self, event: AstrMessageEvent, *components):
@@ -216,10 +253,11 @@ class XiaomanSing(Star):
             yield event.plain_result("下载成品失败。")
             return
         dur = float(hit.get("durationSec") or 0)
-        if self.send_voice and dur and dur <= 600:
+        ext = os.path.splitext(path)[1].lstrip(".") or "mp3"
+        if self.send_voice and dur and dur <= 600 and ext == "mp3":
             await self._push(event, Record(file=path))
         else:
-            await self._push(event, File(name=f"{hit.get('title') or hit['id']}.mp3", file=path))
+            await self._push(event, File(name=f"{hit.get('title') or hit['id']}.{ext}", file=path))
         yield event.plain_result(f"补发《{hit.get('title') or hit['id']}》。")
 
     @filter.command("唱歌状态")
@@ -239,12 +277,12 @@ class XiaomanSing(Star):
                 n = len(lb.get("songs") or [])
             except Exception:
                 pass
-            yield event.plain_result(f"软件开着，一切就绪，歌库 {n} 首。发「唱 歌名」就能点。")
+            yield event.plain_result(f"软件开着，一切就绪，歌库 {n} 首。发「唱 歌名」就能点。\n" + self._params_summary(d))
         else:
             needs = d.get("needs") or []
             lines = [f"· {x.get('name')}（{round((x.get('bytes') or 0) / 1e9, 1)} GB）" for x in needs]
             yield event.plain_result("软件开着，但环境还没准备好：\n" + "\n".join(lines)
-                                     + "\n在软件的「学歌设置」里点「一键准备」。")
+                                     + "\n在软件里打开「更多 → 设置（学歌配置）」点「一键准备」（可选推荐/快速/轻量三档）。")
 
     @filter.command("导入音色")
     async def import_voice(self, event: AstrMessageEvent, path: str = "", name: str = ""):
@@ -306,7 +344,7 @@ class XiaomanSing(Star):
             needs = st.get("needs") or []
             lines = [f"· {x.get('name')}（{round((x.get('bytes') or 0) / 1e9, 1)} GB）" for x in needs]
             yield event.plain_result("软件开着，但学歌环境还没准备好：\n" + "\n".join(lines)
-                                     + "\n在软件「学歌设置」里点「一键准备」。")
+                                     + "\n在软件里打开「更多 → 设置（学歌配置）」点「一键准备」（可选推荐/快速/轻量三档）。")
             return
 
         # 1) 搜歌
@@ -361,7 +399,9 @@ class XiaomanSing(Star):
         if not path:
             yield event.plain_result(f"《{title}》学好了，但下载成品失败。")
             return
-        if self.send_voice and (job or {}).get("durationSec") and float(job["durationSec"]) <= 600:
+        dur = float((job or {}).get("durationSec") or 0) or await self._song_duration(jid)
+        ext = os.path.splitext(path)[1].lstrip(".") or "mp3"
+        if self.send_voice and dur and dur <= 600 and ext == "mp3":
             await self._push(event, Record(file=path))
         else:
-            await self._push(event, File(name=f"{title}.mp3", file=path))
+            await self._push(event, File(name=f"{title}.{ext}", file=path))
