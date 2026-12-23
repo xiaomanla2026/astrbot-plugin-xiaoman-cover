@@ -1,0 +1,8 @@
+{
+  "views": {
+    "settings": {
+      "title": "Song request settings",
+      "description": "Choose who can request songs and where"
+    }
+  }
+}

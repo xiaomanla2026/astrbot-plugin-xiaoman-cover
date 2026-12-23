@@ -15,6 +15,7 @@
 
 import asyncio
 import os
+import re
 import tempfile
 import time
 
@@ -31,8 +32,74 @@ except Exception:  # 旧/新版差异兜底
     MessageChain = None
 
 PLUGIN_NAME = "xiaoman_sing"
+# AstrBot WebUI 里实际显示的插件名（metadata.yaml 的 name）——「点歌设置」页面的 Web API 用它做前缀
+WEB_PLUGIN_NAME = "astrbot_plugin_xiaoman_sing"
 COMMANDS = ("唱", "点歌", "来一首", "翻唱")
 BASE = "/api/dsh-xiaoman-cover"
+
+
+def _access_file() -> str:
+    """2026-12-24 接入审核：软件的数据目录（access.json 在这）。与软件同一套环境变量约定。"""
+    d = os.environ.get("XIAOMAN_DATA_DIR") or os.environ.get("XIAOMAN_SING_HOME") or os.environ.get("DSH_SING_HOME")
+    if not d:
+        root = os.environ.get("XIAOMAN_HOME") or os.environ.get("DSH_HOME") or os.path.join(os.path.expanduser("~"), ".dsh")
+        d = os.path.join(root, "dsh-xiaoman-cover")
+    return os.path.join(d, "access.json")
+
+
+def access_headers() -> dict:
+    """读软件生成的 access.json 里「astrbot」这个接入的密钥，随请求带上；用户在软件「更多 → 接入记录」里允许后才会放行。"""
+    try:
+        import json
+        with open(_access_file(), "r", encoding="utf-8") as f:
+            j = json.load(f)
+        for c in j.get("clients") or []:
+            if c.get("id") == "astrbot" and c.get("token"):
+                return {"x-xiaoman-client": "astrbot", "x-xiaoman-token": str(c["token"])}
+    except Exception:
+        pass
+    return {}
+
+
+_AUDIO_EXT = re.compile(r"\.(flac|wav|mp3|m4a|ogg|aac|ape)$", re.I)
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"\s+", "", s or "").lower()
+
+
+def _local_audio(dirs, want: str, depth: int = 0):
+    """2026-12-24：在本地无损库里找这首歌的音源（与 QQ 点歌插件 localAudio 同规则）：文件名像歌名就算，最多翻 4 层；找不到返回 None。"""
+    q = _flat(want)
+    if not q or not dirs:
+        return None
+    found = []
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except Exception:
+            continue
+        for name in names:
+            p = os.path.join(d, name)
+            try:
+                is_dir = os.path.isdir(p)
+            except Exception:
+                continue
+            if is_dir:
+                if depth < 4:
+                    sub = _local_audio([p], want, depth + 1)
+                    if sub:
+                        found.append(sub)
+                continue
+            if not _AUDIO_EXT.search(name):
+                continue
+            stem = _flat(os.path.splitext(name)[0])
+            if stem == q or q in stem or stem in q:
+                found.append(p)
+    if not found:
+        return None
+    found.sort(key=lambda x: len(os.path.basename(x)))
+    return found[0]
 
 
 def _chain(*components):
@@ -46,11 +113,97 @@ class XiaomanSing(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
         self.config = config or {}
+        # 2026-12-24：给 AstrBot WebUI 的「点歌设置」页面（views/settings）提供读写接口
+        try:
+            context.register_web_api(
+                f"/{WEB_PLUGIN_NAME}/settings",
+                self.page_settings,
+                ["GET", "POST"],
+                "点歌设置：允许点歌的群 / 私聊 QQ 号 / 发出去的方式",
+            )
+        except Exception as e:
+            logger.warning(f"[xiaoman_sing] 注册点歌设置接口失败：{e}")
 
     # ---------- 配置 ----------
     def _cfg(self, key, default=None):
         v = self.config.get(key, default)
         return v if v is not None else default
+
+    @staticmethod
+    def _id_list(value) -> list:
+        """把逗号分隔的字符串 / 列表规整成去重的号码列表（群号、QQ 号都是 5–12 位数字）。"""
+        if isinstance(value, str):
+            raw = re.split(r"[\s,，;；]+", value)
+        elif isinstance(value, (list, tuple)):
+            raw = [str(x) for x in value]
+        else:
+            raw = []
+        out = []
+        for item in raw:
+            s = str(item).strip()
+            if not s:
+                continue
+            if not re.fullmatch(r"\d{5,12}", s):
+                raise ValueError(f"「{s}」不是一串数字（5–12 位）")
+            if s not in out:
+                out.append(s)
+        return out
+
+    def _settings_view(self) -> dict:
+        """插件配置 → 「点歌设置」页面用的形状（与 DSH QQ 点歌插件的设置数据同名）。"""
+        def split_ids(key):
+            return [x.strip() for x in re.split(r"[\s,，;；]+", str(self._cfg(key, "") or "")) if x.strip()]
+
+        priv = split_ids("private_whitelist")
+        return {
+            "allowGroups": split_ids("group_whitelist"),
+            "allowPrivate": bool(priv),
+            "privateIds": priv,
+            "sendAs": "voice" if str(self._cfg("send_mode", "voice")).lower() == "voice" else "file",
+            "serverUrl": str(self._cfg("server_url", "http://127.0.0.1:17890") or "http://127.0.0.1:17890"),
+        }
+
+    async def page_settings(self):
+        """AstrBot WebUI「点歌设置」页面的后端：GET 读当前配置，POST 校验后写回插件配置（立即生效）。"""
+        from astrbot.api.web import error_response, json_response, request
+
+        if str(getattr(request, "method", "GET")).upper() == "POST":
+            body = await request.json(default={})
+            if not isinstance(body, dict):
+                return error_response("请求格式不对")
+            try:
+                cur = self._settings_view()
+                groups = self._id_list(body.get("allowGroups", cur["allowGroups"]))
+                priv = self._id_list(body.get("privateIds", cur["privateIds"]))
+                if "allowPrivate" in body and not body.get("allowPrivate"):
+                    priv = []
+                send_as = str(body.get("sendAs", cur["sendAs"]) or cur["sendAs"]).lower()
+                if send_as not in ("voice", "file"):
+                    raise ValueError("发出去的方式只能是「语音条」或「只发文件」")
+                url = str(body.get("serverUrl", cur["serverUrl"]) or cur["serverUrl"]).strip().rstrip("/")
+                if not re.match(r"^https?://[^\s/]+", url):
+                    raise ValueError("软件地址要以 http:// 或 https:// 开头")
+            except ValueError as e:
+                return error_response(str(e))
+            updates = {
+                "group_whitelist": ",".join(groups),
+                "private_whitelist": ",".join(priv),
+                "send_mode": send_as,
+                "server_url": url,
+            }
+            try:
+                save_async = getattr(self.config, "save_config_async", None)
+                if callable(save_async):
+                    await save_async(updates)
+                else:
+                    self.config.update(updates)
+                    save = getattr(self.config, "save_config", None)
+                    if callable(save):
+                        save()
+            except Exception as e:
+                return error_response(f"保存失败：{e}")
+            logger.info(f"[xiaoman_sing] 点歌设置已保存：群 {len(groups)} 个，私聊 {len(priv)} 个，发出去 {send_as}")
+        return json_response({"ok": True, "settings": self._settings_view()})
 
     @property
     def server(self) -> str:
@@ -133,8 +286,9 @@ class XiaomanSing(Star):
 
     async def _post(self, path: str, body: dict | None = None, timeout: float = 30):
         url = f"{self.server}{BASE}/{path}"
+        headers = access_headers()
         async with aiohttp.ClientSession() as s:
-            async with s.post(url, json=body or {}, timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+            async with s.post(url, json=body or {}, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)) as r:
                 return await r.json(content_type=None)
 
     async def _online(self) -> bool:
@@ -143,6 +297,29 @@ class XiaomanSing(Star):
             return bool(d.get("ok"))
         except Exception:
             return False
+
+    def _local_dirs(self) -> list:
+        """本地无损库目录：插件配置 local_dirs 优先；没配就沿用同机 QQ 点歌插件的 localDirs（一份曲库配置两处点歌共用）。"""
+        v = self._cfg("local_dirs")
+        if isinstance(v, list) and v:
+            return [str(x) for x in v if str(x).strip()]
+        try:
+            import json
+            p = os.path.join(os.path.expanduser("~"), ".dsh", "dsh-xiaoman-sing-qq", "settings.json")
+            with open(p, "r", encoding="utf-8") as f:
+                j = json.load(f)
+            arr = j.get("localDirs")
+            if isinstance(arr, list) and arr:
+                return [str(x) for x in arr if str(x).strip()]
+        except Exception:
+            pass
+        return []
+
+    def _find_local(self, query: str):
+        try:
+            return _local_audio(self._local_dirs(), query)
+        except Exception:
+            return None
 
     async def _download(self, song_id: str) -> str | None:
         """从软件里把成品下到本地临时文件（QQ 发文件要本地路径）。按真实格式取后缀：mp3 直接发，flac 有 ffmpeg 就转 mp3，没有就按 .flac 发。"""
@@ -204,6 +381,32 @@ class XiaomanSing(Star):
     # ---------- 命令 ----------
     @filter.command("唱")
     async def sing(self, event: AstrMessageEvent, query: str = ""):
+        async for r in self._sing_flow(event, query):
+            yield r
+
+    # ---------- 自由文本点歌（2026-12-24）：像 QQ 那样直接说「唱一首爱就爱」「唱 爱就爱」也认 ----------
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_plain(self, event: AstrMessageEvent):
+        try:
+            if event.get_extra("_consumed_wake_prefix"):
+                return  # 带 / 前缀的交给上面的标准命令（/唱 爱就爱），这里不抢
+        except Exception:
+            pass
+        try:
+            text = (event.message_str or "").strip()
+        except Exception:
+            return
+        if not text or text.startswith("/"):
+            return
+        m = re.match(r"^(?:(?:唱一首|唱首歌|来一首|点歌|翻唱)[\s：:]*|唱\s+)(\S.*)$", text)
+        if not m:
+            return
+        query = m.group(1).strip()
+        if not query:
+            return
+        if not self._allowed(event):
+            return
+        event.stop_event()
         async for r in self._sing_flow(event, query):
             yield r
 
@@ -301,8 +504,9 @@ class XiaomanSing(Star):
             yield event.plain_result(f"导入失败：{d.get('error') or '未知'}")
 
     # ---------- 流程 ----------
-    async def _wait_job(self, jid: str, deadline_sec: float = 3600) -> str | None:
-        """等一首歌学完：轮询 /jobs（每 4 秒）。返回失败原因，成功返回 None。"""
+    async def _wait_job(self, jid: str, deadline_sec: float = 3600) -> tuple[str | None, str]:
+        """等一首歌学完：轮询 /jobs（每 4 秒）。返回 (失败原因, 提示)；成功失败原因为 None。
+        提示 = 新版主插件的 job.warning（多人/双人合唱拆不干净等）或 label 里的「注意：…」后缀（如换声失败、成品是原唱）。"""
         end = time.time() + deadline_sec
         last = ""
         while time.time() < end:
@@ -319,10 +523,15 @@ class XiaomanSing(Star):
                 last = cur
                 logger.info(f"[xiaoman_sing] {jid} {cur}")
             if job.get("state") == "failed":
-                return job.get("reason") or "学歌失败"
+                return (job.get("reason") or "学歌失败"), ""
             if job.get("state") == "done":
-                return None
-        return "学习超时"
+                warn = str(job.get("warning") or "").strip()
+                if not warn:
+                    label = str(job.get("label") or "")
+                    if "注意：" in label:
+                        warn = label.split("注意：", 1)[1].rstrip("）) ").strip()
+                return None, warn
+        return "学习超时", ""
 
     async def _sing_flow(self, event: AstrMessageEvent, query: str):
         query = (query or "").strip()
@@ -347,30 +556,48 @@ class XiaomanSing(Star):
                                      + "\n在软件里打开「更多 → 设置（学歌配置）」点「一键准备」（可选推荐/快速/轻量三档）。")
             return
 
-        # 1) 搜歌
-        try:
-            sr = await self._post("search", {"q": query}, timeout=40)
-        except Exception as e:
-            yield event.plain_result(f"搜歌失败：{e}")
-            return
-        hits = sr.get("hits") or []
-        if not hits:
-            yield event.plain_result(f"没搜到「{query}」。")
-            return
-        hit = hits[0]
-        bvid = hit.get("bvid") or ""
-        if not bvid:
-            yield event.plain_result(f"搜到的「{hit.get('title')}」没有 BV 号，换个说法试试。")
-            return
-
-        # 2) 开始学
-        try:
-            lr = await self._post("learn", {
+        # 1) 2026-12-24：先看本地无损库（和 QQ 点歌同一套规则）；本地有就用本地音源，没有再去 B 站搜
+        local = self._find_local(query)
+        if local:
+            yield event.plain_result(f"本地有音源：{os.path.basename(local)}，用它学")
+            learn_body = {"file": local, "title": query, "autoplay": False}
+        else:
+            # 1b) 本地没有：搜 B 站视频
+            try:
+                sr = await self._post("search", {"q": query}, timeout=40)
+            except Exception as e:
+                yield event.plain_result(f"搜歌失败：{e}")
+                return
+            hits = sr.get("hits") or []
+            if not hits:
+                yield event.plain_result(f"没搜到「{query}」。")
+                return
+            hit = hits[0]
+            bvid = hit.get("bvid") or ""
+            if not bvid:
+                yield event.plain_result(f"搜到的「{hit.get('title')}」没有 BV 号，换个说法试试。")
+                return
+            learn_body = {
                 "bvid": bvid, "page": hit.get("page") or 1,
                 "title": hit.get("title") or query,
                 "artist": hit.get("up") or "",
                 "autoplay": False,
-            }, timeout=60)
+            }
+
+        # 2) 开始学
+        try:
+            # 2026-12-24：带上来源（接入记录页能看出是 AstrBot 哪个平台/谁点的；主页也会显示来源）
+            _origin = {
+                "via": "astrbot",
+                "groupName": str(self._platform(event) or "astrbot")[:80],
+                "userId": str(event.get_sender_id() or "")[:24],
+                "nick": str(event.get_sender_name() or "")[:80],
+            }
+            _gid = str(event.get_group_id() or "").strip()
+            if _gid:
+                _origin["groupId"] = _gid[:24]
+            learn_body["origin"] = _origin
+            lr = await self._post("learn", learn_body, timeout=60)
         except Exception as e:
             yield event.plain_result(f"学歌请求失败：{e}")
             return
@@ -382,17 +609,20 @@ class XiaomanSing(Star):
             return
         job = lr.get("job") or {}
         jid = job.get("id") or ""
-        title = job.get("title") or hit.get("title") or query
+        title = job.get("title") or ("本地音源" if local else "") or (hit.get("title") if hit else "") or query
         if job.get("state") == "done":
             yield event.plain_result(f"《{title}》已经会了，发给你。")
         else:
             yield event.plain_result(f"好，去学《{title}》了。学完我发出来，大概几分钟。")
 
         # 3) 等它学完（SSE 推送优先，连不上就退回轮询）
-        failed = await self._wait_job(jid, 3600)
+        failed, warning = await self._wait_job(jid, 3600)
         if failed:
             yield event.plain_result(f"《{title}》没学成：{failed}")
             return
+        if warning:
+            # 2026-12-23：新版软件/插件的 job.warning / label「注意：…」提示（换声失败成品是原唱、可能多人/双人合唱拆不干净等）要让点歌人知道
+            yield event.plain_result(f"《{title}》学好了，但要注意：{warning}")
 
         # 4) 下载并发送
         path = await self._download(jid)

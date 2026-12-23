@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>点歌设置</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="qq-panel">
+      <div class="qq-head">
+        <div class="qq-title">点歌设置</div>
+        <div class="qq-sub">谁能在哪儿点歌，就在这里改</div>
+      </div>
+
+      <div class="qq-card">
+        <h3>允许点歌的群</h3>
+        <p class="qq-hint">填了哪个群，哪个群「唱一首 XX」才会被接。留空 = 一个群都不接。</p>
+        <div id="group-tags"></div>
+        <div class="qq-row">
+          <input id="group-input" class="qq-input" placeholder="群号，例如 123456789" inputmode="numeric" autocomplete="off" />
+          <button id="group-add" class="qq-btn ghost" type="button">添加</button>
+        </div>
+      </div>
+
+      <div class="qq-card">
+        <h3>允许私聊点歌的 QQ 号</h3>
+        <p class="qq-hint">填了哪个号，哪个号私聊发「唱一首 XX」才会被接。留空 = 谁私聊都不接（防陌生人拿你的机器人点歌）。</p>
+        <div id="priv-tags"></div>
+        <div class="qq-row">
+          <input id="priv-input" class="qq-input" placeholder="QQ 号，例如 81420226" inputmode="numeric" autocomplete="off" />
+          <button id="priv-add" class="qq-btn ghost" type="button">添加</button>
+        </div>
+      </div>
+
+      <details class="qq-card">
+        <summary><h3 style="display:inline">小满的歌软件地址（高级，一般不用改）</h3></summary>
+        <p class="qq-hint" style="margin-top:10px">默认 http://127.0.0.1:17890（本机）。软件没开就点不了歌。</p>
+        <div class="qq-row">
+          <input id="server-url" class="qq-input" placeholder="http://127.0.0.1:17890" autocomplete="off" />
+        </div>
+      </details>
+
+      <div class="qq-card">
+        <h3>发出去的方式</h3>
+        <p class="qq-hint">语音条方便，但 QQ 会把语音再压一遍（码率很低，会有一点点底噪）；文件是原文件，音质好，群里点开听。</p>
+        <label class="qq-switch"><input type="radio" name="send-as" value="voice" /><span>自动（默认）：短歌直接发语音条，长歌（超过 10 分钟）或不是 mp3 就发原文件</span></label>
+        <label class="qq-switch"><input type="radio" name="send-as" value="file" /><span>只发文件：原文件，音质好，要下载或点开</span></label>
+      </div>
+
+      <div class="qq-card">
+        <div class="qq-row">
+          <button id="save" class="qq-btn" type="button">保存</button>
+          <span class="qq-sub">群、私聊 QQ 号、软件地址、发出去的方式都在这里改。</span>
+        </div>
+        <div id="note" class="qq-note"></div>
+      </div>
+
+      <div class="qq-warn">保存后立刻生效，不用重启 AstrBot。默认是什么群都不接、私聊也不接——防止别人拿你的机器人点歌。AstrBot 自带的网页聊天（WebChat）是主人自己用，不受白名单限制。</div>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
