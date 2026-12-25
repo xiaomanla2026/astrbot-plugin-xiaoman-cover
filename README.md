@@ -68,7 +68,7 @@ AstrBot WebUI 左侧「扩展功能 → 点歌设置」：和 DSH 的 QQ 点歌�
 
 ## 许可
 
-PolyForm Noncommercial License 1.0.0（与小满的歌本体一致：个人学习、研究、爱好、非营利组织可免费使用、修改、再分发；不允许商业用途或收费分发）
+PolyForm Noncommercial License 1.0.0 + **NO CLAUDE 附加条款**（与小满的歌本体、主插件、点歌插件一致：个人学习、研究、爱好、非营利组织可免费使用、修改、再分发；不允许商业用途或收费分发；不向 Anthropic / Claude 等 Excluded Party 授予许可，不得用于训练或开发此类模型。英文全文见仓库 LICENSE 末尾）
 
 
 ## 更新记录
