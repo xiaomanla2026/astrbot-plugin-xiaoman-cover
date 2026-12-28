@@ -325,10 +325,13 @@ class XiaomanSing(Star):
             return None
 
     def _ffmpeg(self) -> str:
-        """ffmpeg 路径：配置 ffmpeg_path → 小满的歌「一键准备」装好的（<数据目录>/engine/bin/ffmpeg.exe）→ PATH 里的 ffmpeg。"""
+        """ffmpeg 路径：配置 ffmpeg_path → 小满的歌「一键准备」装好的（Windows: <数据目录>/engine/bin/ffmpeg.exe；Linux: engine/bin/ffmpeg 无后缀）→ PATH 里的 ffmpeg。"""
         v = str(self._cfg("ffmpeg_path", "") or "").strip()
         if v and os.path.exists(v):
             return v
+        # 2026-12-28：Linux 一键准备装的是 engine/bin/ffmpeg（无 .exe）、Windows 是 ffmpeg.exe —— 两个都找，平台对应的排前面
+        names = ("ffmpeg.exe", "ffmpeg") if os.name == "nt" else ("ffmpeg", "ffmpeg.exe")
+        dirs = []
         try:
             import json
             d = os.environ.get("XIAOMAN_DATA_DIR") or os.environ.get("XIAOMAN_SING_HOME") or os.environ.get("DSH_SING_HOME")
@@ -338,15 +341,18 @@ class XiaomanSing(Star):
             try:
                 with open(os.path.join(d, "settings.json"), "r", encoding="utf-8") as f:
                     sd = json.load(f)
-                if isinstance(sd.get("engineDir"), str) and os.path.exists(os.path.join(sd["engineDir"], "bin", "ffmpeg.exe")):
-                    return os.path.join(sd["engineDir"], "bin", "ffmpeg.exe")
+                if isinstance(sd.get("engineDir"), str) and sd["engineDir"]:
+                    dirs.append(os.path.join(sd["engineDir"], "bin"))
             except Exception:
                 pass
-            for c in (os.path.join(d, "engine", "bin", "ffmpeg.exe"),):
-                if os.path.exists(c):
-                    return c
+            dirs.append(os.path.join(d, "engine", "bin"))
         except Exception:
             pass
+        for dn in dirs:
+            for n in names:
+                c = os.path.join(dn, n)
+                if os.path.exists(c):
+                    return c
         return "ffmpeg"
 
     async def _download(self, song_id: str) -> str | None:
