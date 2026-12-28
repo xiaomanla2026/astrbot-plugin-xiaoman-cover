@@ -35,6 +35,10 @@ PLUGIN_NAME = "xiaoman_sing"
 # AstrBot WebUI 里实际显示的插件名（metadata.yaml 的 name）——「点歌设置」页面的 Web API 用它做前缀
 WEB_PLUGIN_NAME = "astrbot_plugin_xiaoman_sing"
 COMMANDS = ("唱", "点歌", "来一首", "翻唱")
+try:
+    from .commands import parse_command, parse_play, natural_song, wants_song, similar, looks_pick, match_hit, hit_line, flat, _hit_up
+except ImportError:  # 本地自测：直接按目录导入
+    from commands import parse_command, parse_play, natural_song, wants_song, similar, looks_pick, match_hit, hit_line, flat, _hit_up
 BASE = "/api/dsh-xiaoman-cover"
 
 
@@ -108,11 +112,14 @@ def _chain(*components):
     return MessageChain(list(components))
 
 
-@register(PLUGIN_NAME, "小满", "小满的歌点歌：调桌面软件学歌，成品发回群", "0.4.4")
+@register(PLUGIN_NAME, "小满", "小满的歌点歌：调桌面软件学歌，成品发回群", "0.5.0")
 class XiaomanSing(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
         self.config = config or {}
+        # 2026-12-28（0.5.0，对齐 DSH「小满的 QQ」点歌）：版本候选待选 / 冷却
+        self._pending = {}   # chat → {hits, query, at}
+        self._cooling = {}   # 歌名（flat）→ 上次点它的时间
         # 2026-12-24：给 AstrBot WebUI 的「点歌设置」页面（views/settings）提供读写接口
         try:
             context.register_web_api(
@@ -384,7 +391,7 @@ class XiaomanSing(Star):
         async for r in self._sing_flow(event, query):
             yield r
 
-    # ---------- 自由文本点歌（2026-12-24）：像 QQ 那样直接说「唱一首爱就爱」「唱 爱就爱」也认 ----------
+    # ---------- 自由文本点歌（0.5.0：对齐 DSH「小满的 QQ」点歌的指令规则） ----------
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_plain(self, event: AstrMessageEvent):
         try:
@@ -398,17 +405,47 @@ class XiaomanSing(Star):
             return
         if not text or text.startswith("/"):
             return
-        m = re.match(r"^(?:(?:唱一首|唱首歌|来一首|点歌|翻唱)[\s：:]*|唱\s+)(\S.*)$", text)
-        if not m:
-            return
-        query = m.group(1).strip()
-        if not query:
-            return
         if not self._allowed(event):
             return
-        event.stop_event()
-        async for r in self._sing_flow(event, query):
-            yield r
+        chat = self._chat_key(event)
+        pend = self._pending.get(chat)
+        fresh = bool(pend and time.time() - pend.get("at", 0) < self._cfg_int("pick_timeout_min", 10, 1, 120) * 60)
+        if fresh:
+            n = match_hit(text, pend["hits"])
+            if n is not None:
+                event.stop_event()
+                self._pending.pop(chat, None)
+                if n == 0:
+                    yield event.plain_result("好，这次不学了")
+                    return
+                async for r in self._learn_hit(event, pend["query"], pend["hits"][n - 1]):
+                    yield r
+                self._cooling[flat(pend["query"])] = time.time()
+                return
+            if looks_pick(text) and not parse_command(text, COMMANDS):
+                event.stop_event()
+                names = "\n".join(f"{k + 1}. {h.get('title') or ''}（{_hit_up(h)}）" for k, h in enumerate(pend["hits"]))
+                yield event.plain_result(f"这 {len(pend['hits'])} 个里没有你说的那个。回数字选，或者回「唱 新歌名」重新点：\n" + names)
+                return
+            if not (parse_command(text, COMMANDS) or natural_song(text) or parse_play(text) or wants_song(text)):
+                return  # 闲聊，不动待选
+        elif pend:
+            self._pending.pop(chat, None)
+        q = parse_command(text, COMMANDS) or natural_song(text)
+        if q:
+            event.stop_event()
+            async for r in self._ask(event, q):
+                yield r
+            return
+        play = parse_play(text)
+        if play:
+            event.stop_event()
+            async for r in self._play_original(event, play):
+                yield r
+            return
+        if wants_song(text):
+            event.stop_event()
+            yield event.plain_result("想听哪首？直接说「唱 歌名」，比如「唱 晴天」")
 
     @filter.command("点歌")
     async def sing2(self, event: AstrMessageEvent, query: str = ""):
@@ -533,60 +570,181 @@ class XiaomanSing(Star):
                 return None, warn
         return "学习超时", ""
 
-    async def _sing_flow(self, event: AstrMessageEvent, query: str):
-        query = (query or "").strip()
-        if not query:
+    def _chat_key(self, event: AstrMessageEvent) -> str:
+        try:
+            gid = str(event.get_group_id() or "").strip()
+        except Exception:
+            gid = ""
+        if gid:
+            return gid
+        try:
+            return "p:" + str(event.get_sender_id() or "")
+        except Exception:
+            return "p:?"
+
+    def _cfg_int(self, key, default, lo, hi) -> int:
+        try:
+            v = int(float(self._cfg(key, default)))
+        except Exception:
+            v = default
+        return max(lo, min(hi, v))
+
+    async def _studio_or_msg(self, event: AstrMessageEvent):
+        """取 /studio 并检查就绪；返回 (st, 错误文案)。"""
+        try:
+            st = await self._get("studio", timeout=5)
+        except Exception:
+            return None, "小满的歌软件没开着。先打开它（桌面「小满的歌」）。没装的话到这里下载：https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest"
+        if not st.get("ok"):
+            return None, f"软件回了个错误：{st.get('error') or '未知'}"
+        if not st.get("ready"):
+            needs = st.get("needs") or []
+            lines = [f"· {x.get('name')}（{round((x.get('bytes') or 0) / 1e9, 1)} GB）" for x in needs]
+            return None, "软件开着，但学歌环境还没准备好：\n" + "\n".join(lines) + "\n在软件里打开「更多 → 设置（学歌配置）」点「一键准备」（可选推荐/快速/轻量三档）。"
+        return st, None
+
+    async def _send_song_file(self, event: AstrMessageEvent, path: str, title: str, dur: float = 0.0):
+        """和旧版同一套发送：语音条（≤600 秒的 mp3）或文件。"""
+        ext = os.path.splitext(path)[1].lstrip(".") or "mp3"
+        if self.send_voice and dur and dur <= 600 and ext == "mp3":
+            await self._push(event, Record(file=path))
+        else:
+            await self._push(event, File(name=f"{title}.{ext}", file=path))
+
+    async def _play_original(self, event: AstrMessageEvent, name: str):
+        """「放 歌名」= 只放原曲（本地无损库优先，其次软件歌库里的 original），不学、不搜。"""
+        st, err = await self._studio_or_msg(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        local = self._find_local(name)
+        if local:
+            ext = os.path.splitext(local)[1].lstrip(".") or "flac"
+            title = os.path.splitext(os.path.basename(local))[0]
+            yield event.plain_result(f"放原曲《{title}》（本地无损）")
+            await self._push(event, File(name=f"{title}.{ext}", file=local))
+            return
+        try:
+            lb = await self._get("library", timeout=10)
+            songs = lb.get("songs") or []
+        except Exception:
+            songs = []
+        hit = None
+        for x in songs:
+            if x.get("kind") != "original":
+                continue
+            t = flat(x.get("title"))
+            want = flat(name)
+            if t and want and (t == want or (len(t) >= 3 and t in want) or (len(want) >= 3 and want in t)):
+                hit = x
+                break
+        if hit:
+            path = await self._download(str(hit.get("id")))
+            if path:
+                title = str(hit.get("title") or name)
+                await self._push(event, File(name=f"{title}.{os.path.splitext(path)[1].lstrip('.') or 'mp3'}", file=path))
+                yield event.plain_result(f"放原曲《{title}》。")
+                return
+        yield event.plain_result(f"歌库里没有《{name}》的原曲。想听的话点一首「唱 {name}」，我学完唱给你。")
+
+    async def _ask(self, event: AstrMessageEvent, q: str):
+        """点歌主流程（对齐 DSH cover 0.2.x）：冷却 → 已学直发 → 本地无损 → 搜索 → 1 个直学 / 多个列候选。"""
+        q = (q or "").strip()
+        if not q:
             yield event.plain_result("要点什么歌？比如「唱 晴天」。")
             return
         if not self._allowed(event):
             yield event.plain_result("这个群不在点歌白名单里。")
             return
+        chat = self._chat_key(event)
+        want = flat(q)
+        cd = self._cfg_int("cooldown_min", 30, 0, 1440)
+        if cd and time.time() - self._cooling.get(want, 0) < cd * 60:
+            yield event.plain_result(f"《{q}》刚唱过，等会儿再点")
+            return
+        st, err = await self._studio_or_msg(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        # 0) 已经会唱的：直接发（省一次学）
+        songs = []
         try:
-            st = await self._get("studio", timeout=5)
+            lb = await self._get("library", timeout=10)
+            songs = lb.get("songs") or []
         except Exception:
-            yield event.plain_result("小满的歌软件没开着。先打开它（桌面「小满的歌」）。没装的话到这里下载：https://github.com/xiaomanla2026/xiaoman-sing-app/releases/latest")
-            return
-        if not st.get("ok"):
-            yield event.plain_result(f"软件回了个错误：{st.get('error') or '未知'}")
-            return
-        if not st.get("ready"):
-            needs = st.get("needs") or []
-            lines = [f"· {x.get('name')}（{round((x.get('bytes') or 0) / 1e9, 1)} GB）" for x in needs]
-            yield event.plain_result("软件开着，但学歌环境还没准备好：\n" + "\n".join(lines)
-                                     + "\n在软件里打开「更多 → 设置（学歌配置）」点「一键准备」（可选推荐/快速/轻量三档）。")
-            return
-
-        # 1) 2026-12-24：先看本地无损库（和 QQ 点歌同一套规则）；本地有就用本地音源，没有再去 B 站搜
-        local = self._find_local(query)
+            songs = []
+        known = None
+        for sn in songs:
+            if sn.get("kind") == "original":
+                continue
+            t = flat(sn.get("title"))
+            if t and want and (t == want or (len(t) >= 3 and t in want) or (len(want) >= 3 and want in t)):
+                known = sn
+                break
+        if known:
+            path = await self._download(str(known.get("id")))
+            if path:
+                ver = f"（{known.get('artist')}版）" if known.get("artist") else ""
+                yield event.plain_result(f"这首我会{ver}，直接唱《{known.get('title')}》")
+                await self._send_song_file(event, path, str(known.get("title") or q), float(known.get("durationSec") or 0))
+                self._cooling[want] = time.time()
+                return
+        # 1) 本地无损库优先（同 DSH）；没有再去 B 站搜
+        local = self._find_local(q)
         if local:
             yield event.plain_result(f"本地有音源：{os.path.basename(local)}，用它学")
-            learn_body = {"file": local, "title": query, "autoplay": False}
-        else:
-            # 1b) 本地没有：搜 B 站视频
-            try:
-                sr = await self._post("search", {"q": query}, timeout=40)
-            except Exception as e:
-                yield event.plain_result(f"搜歌失败：{e}")
-                return
-            hits = sr.get("hits") or []
-            if not hits:
-                yield event.plain_result(f"没搜到「{query}」。")
-                return
-            hit = hits[0]
-            bvid = hit.get("bvid") or ""
-            if not bvid:
-                yield event.plain_result(f"搜到的「{hit.get('title')}」没有 BV 号，换个说法试试。")
-                return
-            learn_body = {
-                "bvid": bvid, "page": hit.get("page") or 1,
-                "title": hit.get("title") or query,
-                "artist": hit.get("up") or "",
-                "autoplay": False,
-            }
-
-        # 2) 开始学
+            async for r in self._learn_and_send(event, q, {"file": local, "title": q, "autoplay": False}, q + "（本地音源）"):
+                yield r
+            self._cooling[want] = time.time()
+            return
         try:
-            # 2026-12-24：带上来源（接入记录页能看出是 AstrBot 哪个平台/谁点的；主页也会显示来源）
+            sr = await self._post("search", {"q": q}, timeout=40)
+        except Exception as e:
+            yield event.plain_result(f"搜歌出错了：{e}")
+            return
+        hits = sr.get("hits") or []
+        good = [h for h in hits if h.get("bvid") and similar(q, str(h.get("title") or ""))]
+        if not good:
+            first = hits[0] if hits else None
+            if first:
+                yield event.plain_result(f"没搜到《{q}》的靠谱版本，最像的是《{first.get('title') or ''}》。要这首就回「唱 {first.get('title') or q}」")
+            else:
+                yield event.plain_result(f"没搜到《{q}》，换个名字试试")
+            return
+        if len(good) == 1:
+            async for r in self._learn_hit(event, q, good[0]):
+                yield r
+            self._cooling[want] = time.time()
+            return
+        # 多个版本：列候选，等人回数字/歌手/原唱/0
+        cand_n = self._cfg_int("candidate_count", 4, 1, 10)
+        lst = good[:min(cand_n, len(good))]
+        old = self._pending.get(chat)
+        self._pending[chat] = {"hits": lst, "query": q, "at": time.time()}
+        if old and time.time() - old.get("at", 0) < self._cfg_int("pick_timeout_min", 10, 1, 120) * 60:
+            yield event.plain_result(f"（之前《{old.get('query')}》的候选作废了）")
+        lines = [f"《{q}》找到 {len(lst)} 个版本，回数字选一个："]
+        for k2, h in enumerate(lst):
+            lines.append(hit_line(k2, h))
+        lines.append("0. 都不学")
+        yield event.plain_result("\n".join(lines))
+        logger.info(f"[xiaoman_sing] 列出 {len(lst)} 个版本等选择：{q}")
+
+    async def _learn_hit(self, event: AstrMessageEvent, q: str, hit: dict):
+        body = {
+            "bvid": hit.get("bvid") or "",
+            "page": hit.get("page") or 1,
+            "title": hit.get("title") or q,
+            "artist": hit.get("up") or "",
+            "autoplay": False,
+        }
+        async for r in self._learn_and_send(event, q, body, hit.get("title") or q):
+            yield r
+
+    async def _learn_and_send(self, event: AstrMessageEvent, q: str, learn_body: dict, title_hint: str = ""):
+        """开始学（带 AstrBot 来源）→ 等学完（SSE/轮询）→ 下载成品 → 按方式发语音条/文件。"""
+        learn_body = dict(learn_body)
+        try:
             _origin = {
                 "via": "astrbot",
                 "groupName": str(self._platform(event) or "astrbot")[:80],
@@ -609,29 +767,25 @@ class XiaomanSing(Star):
             return
         job = lr.get("job") or {}
         jid = job.get("id") or ""
-        title = job.get("title") or ("本地音源" if local else "") or (hit.get("title") if hit else "") or query
+        title = job.get("title") or title_hint or q
         if job.get("state") == "done":
             yield event.plain_result(f"《{title}》已经会了，发给你。")
         else:
             yield event.plain_result(f"好，去学《{title}》了。学完我发出来，大概几分钟。")
-
-        # 3) 等它学完（SSE 推送优先，连不上就退回轮询）
         failed, warning = await self._wait_job(jid, 3600)
         if failed:
             yield event.plain_result(f"《{title}》没学成：{failed}")
             return
         if warning:
-            # 2026-12-23：新版软件/插件的 job.warning / label「注意：…」提示（换声失败成品是原唱、可能多人/双人合唱拆不干净等）要让点歌人知道
             yield event.plain_result(f"《{title}》学好了，但要注意：{warning}")
-
-        # 4) 下载并发送
         path = await self._download(jid)
         if not path:
             yield event.plain_result(f"《{title}》学好了，但下载成品失败。")
             return
         dur = float((job or {}).get("durationSec") or 0) or await self._song_duration(jid)
-        ext = os.path.splitext(path)[1].lstrip(".") or "mp3"
-        if self.send_voice and dur and dur <= 600 and ext == "mp3":
-            await self._push(event, Record(file=path))
-        else:
-            await self._push(event, File(name=f"{title}.{ext}", file=path))
+        await self._send_song_file(event, path, title, dur)
+
+    async def _sing_flow(self, event: AstrMessageEvent, query: str):
+        """命令入口（/唱 歌名 等）→ 走和自由文本一样的点歌流程。"""
+        async for r in self._ask(event, query):
+            yield r

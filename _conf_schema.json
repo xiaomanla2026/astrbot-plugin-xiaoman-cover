@@ -7,7 +7,10 @@
   "send_mode": {
     "type": "string",
     "default": "voice",
-    "options": ["voice", "file"],
+    "options": [
+      "voice",
+      "file"
+    ],
     "description": "voice 发语音条（58 秒以上的歌自动转文件）；file 发原文件"
   },
   "private_whitelist": {
@@ -19,5 +22,20 @@
     "type": "string",
     "default": "",
     "description": "允许点歌的群号，逗号分隔；留空 = 所有群都不响应（防机器人被拉进陌生群乱用）"
+  },
+  "cooldown_min": {
+    "type": "int",
+    "default": 30,
+    "description": "同一首歌多少分钟内不能重复点（0 = 不限制）"
+  },
+  "candidate_count": {
+    "type": "int",
+    "default": 4,
+    "description": "搜到多个版本时最多列几个候选让人选（1–10）"
+  },
+  "pick_timeout_min": {
+    "type": "int",
+    "default": 10,
+    "description": "列出候选后等人选版本的超时分钟数（超时自动作废）"
   }
 }
