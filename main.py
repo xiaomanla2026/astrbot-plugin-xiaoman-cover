@@ -328,6 +328,31 @@ class XiaomanSing(Star):
         except Exception:
             return None
 
+    def _ffmpeg(self) -> str:
+        """ffmpeg 路径：配置 ffmpeg_path → 小满的歌「一键准备」装好的（<数据目录>/engine/bin/ffmpeg.exe）→ PATH 里的 ffmpeg。"""
+        v = str(self._cfg("ffmpeg_path", "") or "").strip()
+        if v and os.path.exists(v):
+            return v
+        try:
+            import json
+            d = os.environ.get("XIAOMAN_DATA_DIR") or os.environ.get("XIAOMAN_SING_HOME") or os.environ.get("DSH_SING_HOME")
+            if not d:
+                root = os.environ.get("XIAOMAN_HOME") or os.environ.get("DSH_HOME") or os.path.join(os.path.expanduser("~"), ".dsh")
+                d = os.path.join(root, "dsh-xiaoman-cover")
+            try:
+                with open(os.path.join(d, "settings.json"), "r", encoding="utf-8") as f:
+                    sd = json.load(f)
+                if isinstance(sd.get("engineDir"), str) and os.path.exists(os.path.join(sd["engineDir"], "bin", "ffmpeg.exe")):
+                    return os.path.join(sd["engineDir"], "bin", "ffmpeg.exe")
+            except Exception:
+                pass
+            for c in (os.path.join(d, "engine", "bin", "ffmpeg.exe"),):
+                if os.path.exists(c):
+                    return c
+        except Exception:
+            pass
+        return "ffmpeg"
+
     async def _download(self, song_id: str) -> str | None:
         """从软件里把成品下到本地临时文件（QQ 发文件要本地路径）。按真实格式取后缀：mp3 直接发，flac 有 ffmpeg 就转 mp3，没有就按 .flac 发。"""
         url = f"{self.server}{BASE}/audio?id={song_id}"
@@ -349,7 +374,7 @@ class XiaomanSing(Star):
                 mp3p = raw + ".mp3"
                 made = False
                 try:
-                    proc = await asyncio.create_subprocess_exec("ffmpeg", "-v", "error", "-y", "-i", raw, "-b:a", "320k", "-f", "mp3", mp3p)
+                    proc = await asyncio.create_subprocess_exec(self._ffmpeg(), "-v", "error", "-y", "-i", raw, "-b:a", "320k", "-f", "mp3", mp3p)
                     await proc.wait()
                     if proc.returncode == 0 and os.path.exists(mp3p) and os.path.getsize(mp3p) > 1024:
                         made = True

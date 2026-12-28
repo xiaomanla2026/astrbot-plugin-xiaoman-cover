@@ -37,5 +37,10 @@
     "type": "int",
     "default": 10,
     "description": "列出候选后等人选版本的超时分钟数（超时自动作废）"
+  },
+  "ffmpeg_path": {
+    "type": "string",
+    "default": "",
+    "description": "ffmpeg 路径（可选）；留空自动找：小满的歌「一键准备」装好的 ffmpeg → PATH 里的 ffmpeg。发语音条要把 flac 转 mp3 用它"
   }
 }
