@@ -418,6 +418,8 @@ class XiaomanSing(Star):
         try:
             if event.get_extra("_consumed_wake_prefix"):
                 return  # 带 / 前缀的交给上面的标准命令（/唱 爱就爱），这里不抢
+            if event.get_extra("_xiaoman_cmd_flow"):
+                return  # 这次消息已由命令入口（唱/点歌/来一首/翻唱）处理过，别再处理第二遍
         except Exception:
             pass
         try:
@@ -434,19 +436,33 @@ class XiaomanSing(Star):
         if fresh:
             n = match_hit(text, pend["hits"])
             if n is not None:
-                event.stop_event()
+                try:
+                    event.set_extra("_xiaoman_plain_flow", True)
+                except Exception:
+                    pass
                 self._pending.pop(chat, None)
                 if n == 0:
                     yield event.plain_result("好，这次不学了")
+                    try:
+                        event.stop_event()
+                    except Exception:
+                        pass
                     return
                 async for r in self._learn_hit(event, pend["query"], pend["hits"][n - 1]):
                     yield r
                 self._cooling[flat(pend["query"])] = time.time()
+                try:
+                    event.stop_event()
+                except Exception:
+                    pass
                 return
             if looks_pick(text) and not parse_command(text, COMMANDS):
-                event.stop_event()
                 names = "\n".join(f"{k + 1}. {h.get('title') or ''}（{_hit_up(h)}）" for k, h in enumerate(pend["hits"]))
                 yield event.plain_result(f"这 {len(pend['hits'])} 个里没有你说的那个。回数字选，或者回「唱 新歌名」重新点：\n" + names)
+                try:
+                    event.stop_event()
+                except Exception:
+                    pass
                 return
             if not (parse_command(text, COMMANDS) or natural_song(text) or parse_play(text) or wants_song(text)):
                 return  # 闲聊，不动待选
@@ -454,19 +470,36 @@ class XiaomanSing(Star):
             self._pending.pop(chat, None)
         q = parse_command(text, COMMANDS) or natural_song(text)
         if q:
-            event.stop_event()
+            try:
+                event.set_extra("_xiaoman_plain_flow", True)
+            except Exception:
+                pass
             async for r in self._ask(event, q):
                 yield r
+            try:
+                event.stop_event()
+            except Exception:
+                pass
             return
         play = parse_play(text)
         if play:
-            event.stop_event()
+            try:
+                event.set_extra("_xiaoman_plain_flow", True)
+            except Exception:
+                pass
             async for r in self._play_original(event, play):
                 yield r
+            try:
+                event.stop_event()
+            except Exception:
+                pass
             return
         if wants_song(text):
-            event.stop_event()
             yield event.plain_result("想听哪首？直接说「唱 歌名」，比如「唱 晴天」")
+            try:
+                event.stop_event()
+            except Exception:
+                pass
 
     @filter.command("点歌")
     async def sing2(self, event: AstrMessageEvent, query: str = ""):
@@ -808,5 +841,19 @@ class XiaomanSing(Star):
 
     async def _sing_flow(self, event: AstrMessageEvent, query: str):
         """命令入口（/唱 歌名 等）→ 走和自由文本一样的点歌流程。"""
+        # 2026-12-28 0.5.4：平台 wake_prefix 为空时（如 WebChat）「唱 轻轻」既命中命令又命中 on_plain 监听；
+        # 用事件标记让 on_plain 跳过，命令入口处理完再 stop_event。
+        # 注意不能在开头 stop_event：AstrBot 4.30.5 里事件一停，第一条 plain 发出后就不会再拉插件生成器，
+        # 后面的「发成品语音/文件」(_push) 就不会执行（实测只出文字不出歌）。
+        if event.get_extra("_xiaoman_plain_flow"):
+            return
+        try:
+            event.set_extra("_xiaoman_cmd_flow", True)
+        except Exception:
+            pass
         async for r in self._ask(event, query):
             yield r
+        try:
+            event.stop_event()
+        except Exception:
+            pass
