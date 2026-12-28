@@ -42,5 +42,10 @@
     "type": "string",
     "default": "",
     "description": "ffmpeg 路径（可选）；留空自动找：小满的歌「一键准备」装好的 ffmpeg → PATH 里的 ffmpeg。发语音条要把 flac 转 mp3 用它"
+  },
+  "local_dirs": {
+    "type": "string",
+    "default": "",
+    "description": "本地无损曲库目录（可选，逗号分隔，如 F:/张靓颖,F:/YINYUE）；留空自动沿用同机「小满的 QQ」点歌设置里的本地曲库（~/.dsh/dsh-xiaoman-qq/cover/settings.json）。放歌/放原曲先在这找"
   }
 }
