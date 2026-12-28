@@ -307,8 +307,8 @@ class XiaomanSing(Star):
             return False
 
     def _local_dirs(self) -> list:
-        """本地无损库目录：插件配置 local_dirs（逗号分隔或列表）优先；没配就沿用同机「小满的 QQ」点歌设置里的 localDirs
-        （~/.dsh/dsh-xiaoman-qq/cover/settings.json）；旧的 dsh-xiaoman-cover-qq / dsh-xiaoman-sing-qq 目录当兜底。"""
+        """本地无损曲库目录：只读本插件自己的配置 local_dirs（逗号分隔或列表）；留空 = 不找本地无损库。
+        放原曲时没有本地库就发软件歌库里已有的原曲；点新歌时直接去 B 站搜。不读别的插件/软件的设置文件。"""
         v = self._cfg("local_dirs")
         if isinstance(v, str) and v.strip():
             arr = [x.strip() for x in re.split(r"[\s,，;；]+", v) if x.strip()]
@@ -316,16 +316,6 @@ class XiaomanSing(Star):
                 return arr
         if isinstance(v, list) and v:
             return [str(x).strip() for x in v if str(x).strip()]
-        root = os.environ.get("XIAOMAN_HOME") or os.environ.get("DSH_HOME") or os.path.join(os.path.expanduser("~"), ".dsh")
-        for rel in (("dsh-xiaoman-qq", "cover", "settings.json"), ("dsh-xiaoman-cover-qq", "settings.json"), ("dsh-xiaoman-sing-qq", "settings.json")):
-            try:
-                with open(os.path.join(root, *rel), "r", encoding="utf-8") as f:
-                    j = json.load(f)
-                arr = j.get("localDirs")
-                if isinstance(arr, list) and arr:
-                    return [str(x).strip() for x in arr if str(x).strip()]
-            except Exception:
-                continue
         return []
 
     def _find_local(self, query: str):
